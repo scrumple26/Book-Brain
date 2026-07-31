@@ -7,6 +7,7 @@ import { useRouter, useParams } from "next/navigation";
 import { Book, Chapter, Note, QuizCard } from "@/lib/types";
 import { generateId } from "@/lib/storage";
 import { highlight } from "@/lib/highlight";
+import { buildNumberMap } from "@/lib/noteNumbering";
 import { Grade, isDue, dueSortKey, schedule, newSchedule } from "@/lib/srs";
 import { useAuth } from "@/context/AuthContext";
 import { useCapabilities } from "@/lib/useCapabilities";
@@ -24,27 +25,6 @@ const BULLET_CHAR = ["•", "◦", "▸"] as const;
 const BULLET_COLOR = ["text-amber-600", "text-ink-400", "text-ink-300"] as const;
 const INDENT_PX = [0, 20, 40] as const;
 const SPACES = ["", "  ", "    "] as const;
-
-// Calculate sequential numbers for numbered notes at each indent level.
-// Resets when a note at the same or shallower level uses a different type.
-function buildNumberMap(notes: Note[]): Map<string, number> {
-  const counters = [0, 0, 0];
-  const map = new Map<string, number>();
-  for (const note of notes) {
-    const lvl = Math.min(note.indent ?? 0, 2);
-    if ((note.type ?? "bullet") === "numbered") {
-      counters[lvl]++;
-      // Reset deeper levels when this level increments
-      for (let i = lvl + 1; i <= 2; i++) counters[i] = 0;
-      map.set(note.id, counters[lvl]);
-    } else {
-      // A bullet at this level resets the numbered counter at this level
-      counters[lvl] = 0;
-      for (let i = lvl + 1; i <= 2; i++) counters[i] = 0;
-    }
-  }
-  return map;
-}
 
 function chapterToMarkdownLines(chapter: Chapter): string[] {
   const lines: string[] = [];
@@ -214,6 +194,9 @@ export default function BookPage() {
   const [tagDraft, setTagDraft] = useState("");
   const [editingTakeaway, setEditingTakeaway] = useState(false);
   const [takeawayDraft, setTakeawayDraft] = useState("");
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [authorDraft, setAuthorDraft] = useState("");
   const [listening, setListening] = useState(false);
   const [awaitingChapterName, setAwaitingChapterName] = useState(false);
   const [dragNoteId, setDragNoteId] = useState<string | null>(null);
@@ -868,6 +851,27 @@ export default function BookPage() {
     updateNoteTags(chapterId, note.id, (note.tags ?? []).filter((t) => t !== tag));
   }
 
+  function openMetaEditor() {
+    const current = bookRef.current;
+    if (!current) return;
+    setTitleDraft(current.title);
+    setAuthorDraft(current.author);
+    setEditingMeta(true);
+  }
+
+  function saveBookMeta() {
+    const current = bookRef.current;
+    if (!current) return;
+    const title = titleDraft.trim();
+    // Title is required by the Book type and is the only handle the library
+    // has on this book — refuse to blank it rather than persist an empty card.
+    if (!title) return;
+    // Author matches what the importers write when a document never names one,
+    // so a cleared field looks the same as a never-known one.
+    persist({ ...current, title, author: authorDraft.trim() || "Unknown" });
+    setEditingMeta(false);
+  }
+
   function saveTakeaway() {
     const current = bookRef.current;
     if (!current) return;
@@ -1115,10 +1119,56 @@ export default function BookPage() {
               ← Library
             </button>
             <span className="text-parchment-300">|</span>
-            <div className="min-w-0">
-              <h1 className="font-serif font-semibold text-ink-900 text-lg leading-tight truncate">{book.title}</h1>
-              <p className="text-ink-300 text-xs italic truncate">{book.author}</p>
-            </div>
+            {editingMeta ? (
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="flex flex-col gap-1 min-w-0">
+                  <input
+                    autoFocus
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") { e.preventDefault(); saveBookMeta(); }
+                      if (e.key === "Escape") setEditingMeta(false);
+                    }}
+                    placeholder="Title"
+                    aria-label="Book title"
+                    className="font-serif font-semibold text-ink-900 text-lg leading-tight border border-amber-500 rounded px-2 py-0.5 focus:outline-none bg-white"
+                  />
+                  <input
+                    value={authorDraft}
+                    onChange={(e) => setAuthorDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") { e.preventDefault(); saveBookMeta(); }
+                      if (e.key === "Escape") setEditingMeta(false);
+                    }}
+                    placeholder="Author"
+                    aria-label="Book author"
+                    className="text-ink-700 text-xs italic border border-parchment-300 rounded px-2 py-0.5 focus:outline-none focus:ring-1 focus:ring-amber-500 bg-white"
+                  />
+                </div>
+                <button
+                  onClick={saveBookMeta}
+                  disabled={!titleDraft.trim()}
+                  className="bg-amber-600 hover:bg-amber-500 disabled:bg-parchment-300 disabled:cursor-not-allowed text-white text-xs font-medium px-3 py-2 rounded-lg transition-colors flex-shrink-0"
+                >Save</button>
+                <button
+                  onClick={() => setEditingMeta(false)}
+                  className="text-ink-300 hover:text-ink-700 text-xs flex-shrink-0"
+                >Cancel</button>
+              </div>
+            ) : (
+              <button
+                onClick={openMetaEditor}
+                title="Edit title and author"
+                className="group min-w-0 text-left flex items-center gap-1.5"
+              >
+                <div className="min-w-0">
+                  <h1 className="font-serif font-semibold text-ink-900 text-lg leading-tight truncate">{book.title}</h1>
+                  <p className="text-ink-300 text-xs italic truncate">{book.author}</p>
+                </div>
+                <span className="opacity-0 group-hover:opacity-100 text-ink-300 text-xs flex-shrink-0 transition-opacity">✎</span>
+              </button>
+            )}
             <div className="flex items-center gap-1.5 flex-shrink-0 ml-2">
               <label className="text-xs text-ink-300 whitespace-nowrap">Completed:</label>
               <input
