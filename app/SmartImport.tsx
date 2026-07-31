@@ -1,21 +1,30 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { useBooks } from "@/context/BooksContext";
 import {
   SMART_IMPORT_MAX_CHARS,
   SMART_IMPORT_MAX_INSTRUCTIONS,
+  SMART_IMPORT_MAX_PARTS,
+  mergeSmartImportParts,
+  splitForImport,
   type SmartImportAnswer,
   type SmartImportQuestion,
 } from "@/lib/smartImport";
 import { countNotes, toBook, type ParsedBook } from "@/lib/importBook";
+import { buildNumberMap } from "@/lib/noteNumbering";
 import { readJson } from "@/lib/apiResponse";
 
 
 /**
  * Smart Import — a document in, book notes out.
+ *
+ * A long document is split into parts here and converted one call at a time,
+ * because the ceiling on an import is how many notes a single model call can
+ * return — not how much text it can read. The parts are merged back into one
+ * book before the reader ever sees them.
  *
  * The model may ask before committing; answers are replayed on the next round
  * and the loop is capped server-side. The result lands in a preview, never
@@ -31,6 +40,7 @@ export function SmartImport({ onDone }: { onDone?: () => void } = {}) {
   const [fileName, setFileName] = useState<string | undefined>(undefined);
   const [instructions, setInstructions] = useState("");
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   const [questions, setQuestions] = useState<SmartImportQuestion[] | null>(null);
@@ -38,40 +48,106 @@ export function SmartImport({ onDone }: { onDone?: () => void } = {}) {
   const [preview, setPreview] = useState<{ book: ParsedBook; assumptions: string[] } | null>(null);
 
   const tooLong = document.length > SMART_IMPORT_MAX_CHARS;
+  // Memoised: splitting re-runs on every keystroke otherwise, over a document
+  // that can now be a quarter of a million characters.
+  const partCount = useMemo(() => (tooLong ? 0 : splitForImport(document).length), [document, tooLong]);
 
   async function analyze(answers: SmartImportAnswer[], nextRound: number) {
     if (!user) return;
+    const slices = splitForImport(document);
+    if (slices.length === 0) return;
+    if (slices.length > SMART_IMPORT_MAX_PARTS) {
+      setError(
+        `That splits into ${slices.length} parts (limit ${SMART_IMPORT_MAX_PARTS}). Import it in halves.`,
+      );
+      return;
+    }
+
     setBusy(true);
     setError(null);
+    setProgress(null);
+
+    // Kept outside the loop so a failure partway can still show what converted
+    // — several paid calls are worth more to the reader than a bare error.
+    const done: { book: ParsedBook; assumptions: string[] }[] = [];
+    const showWhatWeHave = (message: string) => {
+      const merged = done.length > 0 ? mergeSmartImportParts(done) : null;
+      if (merged) {
+        setQuestions(null);
+        setPreview(merged);
+        setError(`${message} The preview below covers parts 1–${done.length} of ${slices.length} only.`);
+      } else {
+        setError(message);
+      }
+    };
+
     try {
-      const token = await user.getIdToken();
-      const res = await fetch("/api/smart-import", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ document, answers, round: nextRound, instructions }),
-      });
-      const parsed = await readJson<{
-        status: "questions" | "parsed";
-        questions?: SmartImportQuestion[];
-        book?: ParsedBook;
-        assumptions?: string[];
-      }>(res);
-      if (!parsed.ok || !parsed.data) {
-        setError(parsed.error);
+      for (let i = 0; i < slices.length; i++) {
+        if (slices.length > 1) setProgress({ done: i, total: slices.length });
+
+        // What earlier parts settled on, so this one continues a book instead
+        // of starting a second one with its own title and chapter numbering.
+        const soFar = done.length > 0 ? mergeSmartImportParts(done) : null;
+        const part = {
+          index: i,
+          total: slices.length,
+          title: soFar && soFar.book.title !== "Untitled" ? soFar.book.title : undefined,
+          author: soFar && soFar.book.author !== "Unknown" ? soFar.book.author : undefined,
+          lastChapter: soFar?.book.chapters[soFar.book.chapters.length - 1]?.name,
+        };
+
+        const token = await user.getIdToken();
+        const res = await fetch("/api/smart-import", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            document: slices[i],
+            answers,
+            round: nextRound,
+            instructions,
+            part,
+          }),
+        });
+        const parsed = await readJson<{
+          status: "questions" | "parsed";
+          questions?: SmartImportQuestion[];
+          book?: ParsedBook;
+          assumptions?: string[];
+        }>(res);
+
+        if (!parsed.ok || !parsed.data) {
+          const where = slices.length > 1 ? `Part ${i + 1} of ${slices.length}: ` : "";
+          showWhatWeHave(`${where}${parsed.error}`);
+          return;
+        }
+
+        // Only the first part is allowed to ask; the server rejects a later one.
+        if (parsed.data.status === "questions") {
+          setRound(nextRound);
+          setQuestions(parsed.data.questions ?? []);
+          setPreview(null);
+          return;
+        }
+
+        done.push({
+          book: parsed.data.book as ParsedBook,
+          assumptions: parsed.data.assumptions ?? [],
+        });
+      }
+
+      const merged = mergeSmartImportParts(done);
+      if (!merged) {
+        setError("Couldn't make notes out of that document.");
         return;
       }
       setRound(nextRound);
-      if (parsed.data.status === "questions") {
-        setQuestions(parsed.data.questions ?? []);
-        setPreview(null);
-      } else {
-        setQuestions(null);
-        setPreview({ book: parsed.data.book as ParsedBook, assumptions: parsed.data.assumptions ?? [] });
-      }
+      setQuestions(null);
+      setPreview(merged);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      showWhatWeHave(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   }
 
@@ -106,8 +182,9 @@ export function SmartImport({ onDone }: { onDone?: () => void } = {}) {
     <div className="bg-white border border-parchment-200 rounded-xl p-5">
       <h2 className="font-serif font-semibold text-ink-900">Smart Import</h2>
       <p className="text-xs text-ink-300 mt-0.5 mb-3">
-        Paste a chapter, an article, or exported highlights — the AI turns it into notes. It may ask
-        a question or two first.
+        Paste a chapter, a whole book, an article, or exported highlights — the AI turns it into
+        notes. Long documents are read in parts, one after another. It may ask a question or two
+        first.
       </p>
 
       <div className="flex flex-wrap items-center gap-3 mb-2">
@@ -161,11 +238,16 @@ export function SmartImport({ onDone }: { onDone?: () => void } = {}) {
           disabled={busy || !document.trim() || tooLong}
           className="bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
         >
-          {busy ? "Reading…" : "✨ Analyze"}
+          {busy
+            ? progress
+              ? `Reading part ${progress.done + 1} of ${progress.total}…`
+              : "Reading…"
+            : "✨ Analyze"}
         </button>
         <span className={`text-xs ${tooLong ? "text-red-600" : "text-ink-300"}`}>
           {document.length.toLocaleString()} / {SMART_IMPORT_MAX_CHARS.toLocaleString()} characters
-          {tooLong && " — import a chapter at a time"}
+          {tooLong && " — import it in halves"}
+          {!tooLong && partCount > 1 && ` · ${partCount} parts, about ${partCount} minutes`}
         </span>
       </div>
 
@@ -241,15 +323,20 @@ export function SmartImport({ onDone }: { onDone?: () => void } = {}) {
                   {c.number ? `${c.number}. ` : ""}{c.name}
                 </p>
                 <ul className="mt-1">
-                  {c.notes.map((n) => (
-                    <li
-                      key={n.id}
-                      className={`text-sm text-ink-500 ${n.bold ? "font-medium text-ink-900" : ""}`}
-                      style={{ paddingLeft: `${n.indent * 16}px` }}
-                    >
-                      • {n.text}
-                    </li>
-                  ))}
+                  {(() => {
+                    // Same numbering the editor will apply once imported, so
+                    // the preview can't promise a different outline.
+                    const nums = buildNumberMap(c.notes);
+                    return c.notes.map((n) => (
+                      <li
+                        key={n.id}
+                        className={`text-sm text-ink-500 ${n.bold ? "font-medium text-ink-900" : ""}`}
+                        style={{ paddingLeft: `${n.indent * 16}px` }}
+                      >
+                        {n.type === "numbered" ? `${nums.get(n.id)}.` : "•"} {n.text}
+                      </li>
+                    ));
+                  })()}
                 </ul>
               </div>
             ))}
