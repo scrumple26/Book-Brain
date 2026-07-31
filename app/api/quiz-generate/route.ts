@@ -70,7 +70,7 @@ export async function POST(req: NextRequest) {
   // overcount mid-flight. The estimate uses the same max_tokens we send, so
   // the model cannot generate its way past what we already charged.
   const inputTokens = approxTokens(QUIZ_SYSTEM_PROMPT) + approxTokens(userMessage);
-  const estimate = estimateCostUsd(inputTokens, QUIZ_MAX_OUTPUT_TOKENS);
+  const estimate = estimateCostUsd(inputTokens, QUIZ_MAX_OUTPUT_TOKENS, AI_MODEL_DEFAULT);
 
   let spent: number;
   try {
@@ -164,7 +164,7 @@ export async function POST(req: NextRequest) {
     outputTokens: data?.usage?.output_tokens,
     cacheWriteTokens: data?.usage?.cache_creation_input_tokens,
     cacheReadTokens: data?.usage?.cache_read_input_tokens,
-  });
+  }, AI_MODEL_DEFAULT);
   await refund(estimate - actual);
 
   if (data?.stop_reason === "refusal") {

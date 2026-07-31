@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   AI_HARD_STOP_USD,
+  AI_MODEL_BOOK_BRAIN,
+  AI_MODEL_DEFAULT,
   AI_MONTHLY_CAP_USD,
   aiMonthKey,
   aiUsageFraction,
@@ -27,9 +29,26 @@ describe("costFromUsage", () => {
     expect(costFromUsage({ inputTokens: 4600, outputTokens: 500 })).toBeCloseTo(0.0213, 4);
   });
 
-  it("costs more per token on the deep (Opus) tier", () => {
+  it("costs more per token on Book Brain's Opus tier", () => {
     const usage = { inputTokens: 10_000, outputTokens: 1_000 };
-    expect(costFromUsage(usage, true)).toBeGreaterThan(costFromUsage(usage, false));
+    expect(costFromUsage(usage, AI_MODEL_BOOK_BRAIN)).toBeGreaterThan(
+      costFromUsage(usage, AI_MODEL_DEFAULT),
+    );
+  });
+
+  it("bills an unknown model at the priciest tier rather than the cheapest", () => {
+    // A typo'd model id must make the meter read high. Undercounting is the
+    // one failure this system cannot absorb — it spends past the shared cap.
+    const usage = { inputTokens: 10_000, outputTokens: 1_000, cacheReadTokens: 50_000 };
+    expect(costFromUsage(usage, "claude-typo-9")).toBe(costFromUsage(usage, AI_MODEL_BOOK_BRAIN));
+  });
+
+  it("prices Opus cache traffic at Opus rates, not Sonnet's", () => {
+    // Book Brain caches the whole notes block, so cache-read is most of its
+    // input bill; charging Sonnet's $0.30 for it would quietly undercount.
+    const usage = { cacheReadTokens: 1_000_000 };
+    expect(costFromUsage(usage, AI_MODEL_BOOK_BRAIN)).toBeCloseTo(0.5, 6);
+    expect(costFromUsage(usage, AI_MODEL_DEFAULT)).toBeCloseTo(0.3, 6);
   });
 
   it("treats missing and negative token counts as zero", () => {

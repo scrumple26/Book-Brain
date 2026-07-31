@@ -14,22 +14,46 @@
  * This module is pure math + constants; the storage side lives in lib/aiUsage.ts.
  */
 
+/** Sonnet 5 — quiz generation and Smart Import. Near-Opus quality on
+ *  structured extraction at 60% of the price. */
 export const AI_MODEL_DEFAULT = "claude-sonnet-5";
-export const AI_MODEL_DEEP = "claude-opus-4-8";
+/** Opus 4.8 — the Book Brain tab (`ask-notes`). Book Brain reasons across a
+ *  whole library rather than transforming one document, so it gets the
+ *  strongest model regardless of the deep-answer toggle. */
+export const AI_MODEL_BOOK_BRAIN = "claude-opus-4-8";
+
+interface ModelRates {
+  input: number;
+  output: number;
+  cacheWrite: number;
+  cacheRead: number;
+}
 
 /**
- * Claude Sonnet 5 LIST pricing, USD per million tokens. Deliberately NOT the
- * $2/$10 introductory rate (expires 2026-08-31) — costing the cap at the intro
- * price would silently shrink its real capacity the day that window closes.
+ * LIST pricing, USD per million tokens. Deliberately NOT Sonnet's $2/$10
+ * introductory rate (expires 2026-08-31) — costing the cap at the intro price
+ * would silently shrink its real capacity the day that window closes.
+ *
+ * Rates are keyed by model id rather than by a "premium" flag on purpose. The
+ * flag let a caller send one model and bill at another model's rates, which
+ * undercounts the meter — the one direction this system must never fail in.
  */
-export const AI_RATE_INPUT_PER_MTOK = 3.0;
-export const AI_RATE_OUTPUT_PER_MTOK = 15.0;
-export const AI_RATE_CACHE_WRITE_PER_MTOK = 3.75; // 1.25x input, 5-minute TTL
-export const AI_RATE_CACHE_READ_PER_MTOK = 0.3; // 0.1x input
+const AI_RATES: Record<string, ModelRates> = {
+  // cacheWrite = 1.25x input (5-minute TTL), cacheRead = 0.1x input.
+  [AI_MODEL_DEFAULT]: { input: 3.0, output: 15.0, cacheWrite: 3.75, cacheRead: 0.3 },
+  [AI_MODEL_BOOK_BRAIN]: { input: 5.0, output: 25.0, cacheWrite: 6.25, cacheRead: 0.5 },
+};
 
-/** Opus 4.8 list pricing, for the opt-in "deep answer" tier. */
-export const AI_DEEP_RATE_INPUT_PER_MTOK = 5.0;
-export const AI_DEEP_RATE_OUTPUT_PER_MTOK = 25.0;
+/** The priciest tier we know about, recomputed if a model is ever added. */
+const AI_RATES_WORST_CASE = Object.values(AI_RATES).reduce((a, b) =>
+  b.output > a.output ? b : a,
+);
+
+/** Rates for a model. An unrecognised id bills at the most expensive tier:
+ *  a typo must make the meter read high, never low. */
+function ratesFor(model: string): ModelRates {
+  return AI_RATES[model] ?? AI_RATES_WORST_CASE;
+}
 
 export const AI_MONTHLY_CAP_USD = 10;
 /** Stop here, not at the cap — same 90% safety margin as AQUA_HARD_STOP_USD. */
@@ -53,15 +77,15 @@ export interface TokenUsage {
 
 const perMillion = (tokens: number, rate: number) => (Math.max(tokens, 0) / 1_000_000) * rate;
 
-/** Exact cost of a completed call, priced per token class. */
-export function costFromUsage(usage: TokenUsage, deep = false): number {
-  const inRate = deep ? AI_DEEP_RATE_INPUT_PER_MTOK : AI_RATE_INPUT_PER_MTOK;
-  const outRate = deep ? AI_DEEP_RATE_OUTPUT_PER_MTOK : AI_RATE_OUTPUT_PER_MTOK;
+/** Exact cost of a completed call, priced per token class. Pass the same model
+ *  id the request was sent with. */
+export function costFromUsage(usage: TokenUsage, model: string = AI_MODEL_DEFAULT): number {
+  const rates = ratesFor(model);
   return (
-    perMillion(usage.inputTokens ?? 0, inRate) +
-    perMillion(usage.outputTokens ?? 0, outRate) +
-    perMillion(usage.cacheWriteTokens ?? 0, AI_RATE_CACHE_WRITE_PER_MTOK) +
-    perMillion(usage.cacheReadTokens ?? 0, AI_RATE_CACHE_READ_PER_MTOK)
+    perMillion(usage.inputTokens ?? 0, rates.input) +
+    perMillion(usage.outputTokens ?? 0, rates.output) +
+    perMillion(usage.cacheWriteTokens ?? 0, rates.cacheWrite) +
+    perMillion(usage.cacheReadTokens ?? 0, rates.cacheRead)
   );
 }
 
@@ -78,11 +102,10 @@ export function costFromUsage(usage: TokenUsage, deep = false): number {
 export function estimateCostUsd(
   inputTokens: number,
   maxOutputTokens: number = AI_ESTIMATED_OUTPUT_TOKENS,
-  deep = false,
+  model: string = AI_MODEL_DEFAULT,
 ): number {
-  const outRate = deep ? AI_DEEP_RATE_OUTPUT_PER_MTOK : AI_RATE_OUTPUT_PER_MTOK;
-  const inRate = deep ? AI_DEEP_RATE_INPUT_PER_MTOK * 1.25 : AI_RATE_CACHE_WRITE_PER_MTOK;
-  return perMillion(inputTokens, inRate) + perMillion(maxOutputTokens, outRate);
+  const rates = ratesFor(model);
+  return perMillion(inputTokens, rates.cacheWrite) + perMillion(maxOutputTokens, rates.output);
 }
 
 /** Would this call cross the hard stop? Checked before spending, never after. */

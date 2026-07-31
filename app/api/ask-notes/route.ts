@@ -2,8 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { guardAiRoute } from "@/lib/aiRouteGuard";
 import { capabilitiesFor, serverPremiumUids } from "@/lib/capabilities";
 import {
-  AI_MODEL_DEEP,
-  AI_MODEL_DEFAULT,
+  AI_MODEL_BOOK_BRAIN,
   approxTokens,
   costFromUsage,
   estimateCostUsd,
@@ -91,7 +90,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const estimate = estimateCostUsd(inputTokens, ASK_MAX_OUTPUT_TOKENS, deep);
+  const estimate = estimateCostUsd(inputTokens, ASK_MAX_OUTPUT_TOKENS, AI_MODEL_BOOK_BRAIN);
 
   let spent: number;
   try {
@@ -135,7 +134,7 @@ export async function POST(req: NextRequest) {
         "content-type": "application/json",
       },
       body: JSON.stringify({
-        model: deep ? AI_MODEL_DEEP : AI_MODEL_DEFAULT,
+        model: AI_MODEL_BOOK_BRAIN,
         max_tokens: ASK_MAX_OUTPUT_TOKENS,
         // Cache breakpoints sit on the two stable blocks — the instructions and
         // the lens's notes. The question goes last, uncached, so a follow-up
@@ -151,7 +150,11 @@ export async function POST(req: NextRequest) {
             ],
           },
         ],
-        output_config: { effort: "medium" },
+        // Book Brain is always Opus now, so "deep" can no longer mean a bigger
+        // model — it buys more thinking on the same one instead. Effort is the
+        // supported depth control on 4.8; the deep-answer capability still
+        // gates it, and the cost still lands on the shared meter.
+        output_config: { effort: deep ? "high" : "medium" },
       }),
     });
   } catch (e) {
@@ -185,7 +188,7 @@ export async function POST(req: NextRequest) {
       cacheWriteTokens: data?.usage?.cache_creation_input_tokens,
       cacheReadTokens: data?.usage?.cache_read_input_tokens,
     },
-    deep,
+    AI_MODEL_BOOK_BRAIN,
   );
   await refund(estimate - actual);
 
