@@ -194,6 +194,8 @@ export default function BookPage() {
   const [tagDraft, setTagDraft] = useState("");
   const [editingTakeaway, setEditingTakeaway] = useState(false);
   const [takeawayDraft, setTakeawayDraft] = useState("");
+  const [editingBookTags, setEditingBookTags] = useState(false);
+  const [bookTagDraft, setBookTagDraft] = useState("");
   const [editingMeta, setEditingMeta] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [authorDraft, setAuthorDraft] = useState("");
@@ -851,6 +853,26 @@ export default function BookPage() {
     updateNoteTags(chapterId, note.id, (note.tags ?? []).filter((t) => t !== tag));
   }
 
+  // Book-level tags, editable after the fact — they were previously fixed at
+  // whatever the add form or the importer set. Lowercased on the way in, the
+  // same as the add form and note tags, because the lens and the related-notes
+  // panel match tags normalized: "Leadership" and "leadership" must not become
+  // two different shelves.
+  function addBookTag(raw: string) {
+    const current = bookRef.current;
+    if (!current) return;
+    const tag = raw.trim().toLowerCase();
+    const tags = current.tags ?? [];
+    if (!tag || tags.includes(tag)) return;
+    persist({ ...current, tags: [...tags, tag] });
+  }
+
+  function removeBookTag(tag: string) {
+    const current = bookRef.current;
+    if (!current) return;
+    persist({ ...current, tags: (current.tags ?? []).filter((t) => t !== tag) });
+  }
+
   function openMetaEditor() {
     const current = bookRef.current;
     if (!current) return;
@@ -1075,6 +1097,26 @@ export default function BookPage() {
       .filter((t) => !applied.has(t))
       .sort((a, b) => Number(text.includes(b)) - Number(text.includes(a)))
       .slice(0, 6);
+  }
+
+  // Suggestions for this book's own tags, drawn from the rest of the library
+  // and ordered by how many books already use each. Reusing an existing tag is
+  // the whole point — it's what the tag lens and the related-notes panel match
+  // on — so an established shelf should be one click, not retyped from memory.
+  function bookTagSuggestions(): string[] {
+    if (!book) return [];
+    const applied = new Set(book.tags ?? []);
+    const counts = new Map<string, number>();
+    for (const other of books) {
+      if (other.id === book.id) continue;
+      for (const tag of other.tags ?? []) {
+        if (!applied.has(tag)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 6)
+      .map(([tag]) => tag);
   }
 
   // #7 related notes across books: notes from OTHER books that share a tag with
@@ -1406,6 +1448,55 @@ export default function BookPage() {
                 className="text-xs text-ink-300 hover:text-amber-600 transition-colors"
               >✦ Add a takeaway</button>
             )}
+
+            {/* Book tags — what the library filter, the tag lens and the
+                related-notes panel cluster on. Editable here because a book's
+                shelf is rarely obvious the moment you add it. */}
+            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+              {(book.tags ?? []).map((tag) => (
+                <span key={tag} className="inline-flex items-center gap-1 bg-amber-100 text-amber-700 text-[11px] font-medium px-2 py-0.5 rounded-full">
+                  {tag}
+                  <button
+                    onClick={() => removeBookTag(tag)}
+                    aria-label={`Remove tag ${tag}`}
+                    className="hover:text-amber-900 leading-none"
+                  >×</button>
+                </span>
+              ))}
+              {editingBookTags ? (
+                <>
+                  <input
+                    autoFocus
+                    value={bookTagDraft}
+                    onChange={(e) => setBookTagDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      // Comma commits too, so pasting "history, war" doesn't
+                      // land as one tag nothing else will ever match.
+                      if (e.key === "Enter" || e.key === ",") { e.preventDefault(); addBookTag(bookTagDraft); setBookTagDraft(""); }
+                      if (e.key === "Escape") { setEditingBookTags(false); setBookTagDraft(""); }
+                    }}
+                    onBlur={() => { addBookTag(bookTagDraft); setBookTagDraft(""); setEditingBookTags(false); }}
+                    placeholder="tag…"
+                    aria-label="Add a tag to this book"
+                    className="text-[11px] border border-amber-300 rounded-full px-2 py-0.5 w-24 focus:outline-none focus:ring-1 focus:ring-amber-500"
+                  />
+                  {bookTagSuggestions().map((s) => (
+                    <button
+                      key={s}
+                      // mouseDown, not click: the input's blur would close the
+                      // row before a click ever landed.
+                      onMouseDown={(e) => { e.preventDefault(); addBookTag(s); }}
+                      className="text-[11px] text-ink-400 hover:text-amber-600 border border-dashed border-parchment-300 rounded-full px-1.5 py-0.5"
+                    >+ {s}</button>
+                  ))}
+                </>
+              ) : (
+                <button
+                  onClick={() => { setBookTagDraft(""); setEditingBookTags(true); }}
+                  className="text-[11px] text-ink-300 hover:text-amber-600 transition-colors border border-dashed border-parchment-300 rounded-full px-2 py-0.5"
+                >🏷 {(book.tags ?? []).length > 0 ? "Add tag" : "Add tags"}</button>
+              )}
+            </div>
           </div>
           {!activeChapter ? (
             <div className="flex-1 flex items-center justify-center text-center p-8">
