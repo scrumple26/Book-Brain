@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 import { useState, useRef, useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Book, BookStatus, bookStatus, QuizCard } from "@/lib/types";
+import { Book, BookStatus, bookStatus, isCourse, itemLabels, ItemKind, QuizCard } from "@/lib/types";
 import { generateId } from "@/lib/storage";
 import { highlight } from "@/lib/highlight";
 import { Grade, isDue, schedule } from "@/lib/srs";
@@ -27,7 +27,7 @@ const tabClass = (active: boolean) =>
   ].join(" ");
 
 type ShelfView = "library" | "reading" | "wishlist" | "completed";
-type MainTab = "books" | "wishlist" | "quiz" | "dashboard" | "log";
+type MainTab = "books" | "courses" | "wishlist" | "quiz" | "dashboard" | "log";
 
 function SignInScreen({ onSignIn, error }: { onSignIn: () => void; error: string | null }) {
   return (
@@ -118,10 +118,13 @@ export default function Library() {
   const [newTags, setNewTags] = useState<string[]>([]);
   const [dateCompleted, setDateCompleted] = useState("");
   const [newStatus, setNewStatus] = useState<BookStatus>("reading");
+  const [newKind, setNewKind] = useState<ItemKind>("book");
   const [search, setSearch] = useState("");
   const [activeTag, setActiveTag] = useState<string | null>(null);
   // Which shelf is showing. "library" = everything you own (reading + completed).
   const [view, setView] = useState<ShelfView>("library");
+  // Courses get their own shelf dropdown; the wishlist holds both kinds.
+  const [courseView, setCourseView] = useState<ShelfView>("library");
   const [tab, setTab] = useState<MainTab>("books");
   // #6 cross-book interleaved spaced-repetition review.
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -216,11 +219,21 @@ export default function Library() {
     setShowForm(false);
   }
 
+  // The add button follows the tab you're on: Courses adds a course.
+  function openAddForm() {
+    setNewKind(tab === "courses" ? "course" : "book");
+    setShowForm(true);
+  }
+
+  // A course's instructor is optional (many are just a platform or nobody).
+  const canAdd = !!title.trim() && (newKind === "course" || !!author.trim());
+
   async function addBook() {
-    if (!user || !title.trim() || !author.trim()) return;
+    if (!user || !canAdd) return;
     const completed = newStatus === "completed";
     const book: Book = {
       id: generateId(),
+      ...(newKind === "course" ? { kind: "course" as const } : {}),
       title: title.trim(),
       author: author.trim(),
       tags: newTags,
@@ -248,7 +261,8 @@ export default function Library() {
 
   async function handleDeleteBook(id: string, e: React.MouseEvent) {
     e.stopPropagation();
-    if (!confirm("Delete this book and all its notes?")) return;
+    const b = books.find((x) => x.id === id);
+    if (!confirm(`Delete this ${b ? itemLabels(b).noun : "book"} and all its notes?`)) return;
     await removeBook(id);
   }
 
@@ -277,7 +291,9 @@ export default function Library() {
   const last5Entries = recentLogEntries.slice(0, 5);
 
   // Feature 8: Books completed this year chart
-  const completedThisYear = books.filter((b) => b.dateCompleted?.startsWith(currentYear));
+  // Books only: courses finished this year are counted separately below.
+  const completedThisYear = books.filter((b) => !isCourse(b) && b.dateCompleted?.startsWith(currentYear));
+  const coursesCompletedThisYear = books.filter((b) => isCourse(b) && b.dateCompleted?.startsWith(currentYear)).length;
   const monthCounts = Array.from({ length: 12 }, (_, i) => {
     const mm = String(i + 1).padStart(2, "0");
     return completedThisYear.filter((b) => b.dateCompleted?.startsWith(`${currentYear}-${mm}`)).length;
@@ -289,19 +305,25 @@ export default function Library() {
   const allTags = Array.from(new Set(books.flatMap((b) => b.tags ?? []))).sort();
 
   // Shelf counts for the view tabs. "library" = everything except the wishlist.
-  const shelfCounts = {
-    library: books.filter((b) => bookStatus(b) !== "wishlist").length,
-    reading: books.filter((b) => bookStatus(b) === "reading").length,
-    wishlist: books.filter((b) => bookStatus(b) === "wishlist").length,
-    completed: books.filter((b) => bookStatus(b) === "completed").length,
-  };
+  const countShelves = (items: Book[]) => ({
+    library: items.filter((b) => bookStatus(b) !== "wishlist").length,
+    reading: items.filter((b) => bookStatus(b) === "reading").length,
+    wishlist: items.filter((b) => bookStatus(b) === "wishlist").length,
+    completed: items.filter((b) => bookStatus(b) === "completed").length,
+  });
+  const shelfCounts = countShelves(books.filter((b) => !isCourse(b)));
+  const courseCounts = countShelves(books.filter(isCourse));
+  const wishlistCount = shelfCounts.wishlist + courseCounts.wishlist;
 
-  // The Wishlist tab pins its own shelf; otherwise the Books dropdown decides.
-  const shelf: ShelfView = tab === "wishlist" ? "wishlist" : view;
+  // The Wishlist tab pins its own shelf (both kinds); otherwise the Books or
+  // Courses dropdown decides, and each shows only its own kind.
+  const shelf: ShelfView = tab === "wishlist" ? "wishlist" : tab === "courses" ? courseView : view;
+  const showingCourses = tab === "courses";
   const filtered = books.filter((b) => {
     const status = bookStatus(b);
+    const matchesKind = tab === "wishlist" || isCourse(b) === showingCourses;
     const matchesView =
-      shelf === "library" ? status !== "wishlist" : status === shelf;
+      matchesKind && (shelf === "library" ? status !== "wishlist" : status === shelf);
     const matchesSearch =
       !search ||
       b.title.toLowerCase().includes(search.toLowerCase()) ||
@@ -440,10 +462,10 @@ export default function Library() {
               <span className="text-base leading-none">↑</span> Import
             </button>
             <button
-              onClick={() => setShowForm(true)}
+              onClick={openAddForm}
               className="flex items-center gap-2 bg-amber-600 hover:bg-amber-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
             >
-              <span className="text-base leading-none">+</span> Add Book
+              <span className="text-base leading-none">+</span> {tab === "courses" ? "Add Course" : "Add Book"}
             </button>
           </div>
         </div>
@@ -487,8 +509,30 @@ export default function Library() {
             </span>
           </div>
 
+          <div className="relative">
+            <select
+              value={courseView}
+              aria-label="Courses shelf"
+              onMouseDown={() => setTab("courses")}
+              onChange={(e) => { setCourseView(e.target.value as ShelfView); setTab("courses"); }}
+              className={`${tabClass(tab === "courses")} pr-7 appearance-none cursor-pointer`}
+            >
+              <option value="library">Courses · All ({courseCounts.library})</option>
+              <option value="reading">Courses · Taking ({courseCounts.reading})</option>
+              <option value="completed">Courses · Completed ({courseCounts.completed})</option>
+            </select>
+            <span
+              aria-hidden
+              className={`pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[0.6rem] ${
+                tab === "courses" ? "text-amber-100" : "text-ink-300"
+              }`}
+            >
+              ▼
+            </span>
+          </div>
+
           {([
-            ["wishlist", `Wishlist (${shelfCounts.wishlist})`],
+            ["wishlist", `Wishlist (${wishlistCount})`],
             ["quiz", dueCards.length > 0 ? `Quiz (${dueCards.length} due)` : "Quiz"],
             ["dashboard", "Dashboard"],
             ["log", "Reading Log"],
@@ -507,13 +551,13 @@ export default function Library() {
 
         {tab === "log" && <ReadingLogTab />}
 
-        {(tab === "books" || tab === "wishlist") && (
+        {(tab === "books" || tab === "courses" || tab === "wishlist") && (
           <>
         {/* Search */}
         <div className="mb-4">
           <input
             type="text"
-            placeholder="Search titles, authors, tags, and notes..."
+            placeholder={showingCourses ? "Search courses, instructors, tags, and notes..." : "Search titles, authors, tags, and notes..."}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-full max-w-md bg-white border border-parchment-300 rounded-lg px-4 py-2.5 text-sm text-ink-900 placeholder-ink-300 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-transparent"
@@ -676,10 +720,18 @@ export default function Library() {
             <div className="bg-white border border-parchment-200 rounded-xl p-5">
               <p className="text-xs font-medium text-ink-300 uppercase tracking-wide mb-1">📊 Completed This Year</p>
               {completedThisYear.length === 0 ? (
-                <p className="text-ink-300 text-sm italic mt-4">No books completed in {currentYear} yet.</p>
+                <p className="text-ink-300 text-sm italic mt-4">
+                  No books completed in {currentYear} yet.
+                  {coursesCompletedThisYear > 0 && ` ${coursesCompletedThisYear} course${coursesCompletedThisYear !== 1 ? "s" : ""} finished.`}
+                </p>
               ) : (
                 <>
-                  <p className="text-sm font-semibold text-ink-900 mb-3">{completedThisYear.length} book{completedThisYear.length !== 1 ? "s" : ""} completed in {currentYear}</p>
+                  <p className="text-sm font-semibold text-ink-900 mb-3">
+                    {completedThisYear.length} book{completedThisYear.length !== 1 ? "s" : ""} completed in {currentYear}
+                    {coursesCompletedThisYear > 0 && (
+                      <span className="font-normal text-ink-300"> · {coursesCompletedThisYear} course{coursesCompletedThisYear !== 1 ? "s" : ""}</span>
+                    )}
+                  </p>
                   <svg viewBox="0 0 240 80" className="w-full" aria-hidden="true">
                     {monthCounts.map((count, i) => {
                       const barH = count === 0 ? 2 : Math.max(4, Math.round((count / maxMonthCount) * 60));
@@ -701,7 +753,7 @@ export default function Library() {
           </div>
         )}
 
-        {(tab === "books" || tab === "wishlist") && (booksLoading ? (
+        {(tab === "books" || tab === "courses" || tab === "wishlist") && (booksLoading ? (
           <div className="text-center py-24">
             <p className="text-ink-300 text-sm">Loading your library…</p>
           </div>
@@ -712,24 +764,26 @@ export default function Library() {
             </p>
           ) : (
           <div className="text-center py-24">
-            <p className="text-5xl mb-4">{shelf === "wishlist" ? "🔖" : "📚"}</p>
+            <p className="text-5xl mb-4">{shelf === "wishlist" ? "🔖" : showingCourses ? "🎓" : "📚"}</p>
             <p className="text-ink-500 text-lg font-serif italic">
               {search || activeTag
-                ? "No books match your filter."
+                ? `No ${showingCourses ? "courses" : "books"} match your filter.`
                 : shelf === "wishlist"
                 ? "Your wishlist is empty."
                 : shelf === "reading"
-                ? "You're not reading anything right now."
+                ? (showingCourses ? "You're not taking a course right now." : "You're not reading anything right now.")
                 : shelf === "completed"
-                ? "No finished books yet."
-                : "Your library is empty."}
+                ? (showingCourses ? "No finished courses yet." : "No finished books yet.")
+                : showingCourses ? "No courses yet." : "Your library is empty."}
             </p>
             {!search && !activeTag && (
               <p className="text-ink-300 text-sm mt-2">
                 {shelf === "wishlist"
-                  ? "Add books you want to read next."
+                  ? "Add books and courses you want to get to next."
                   : shelf === "completed"
-                  ? "Books you finish will show up here."
+                  ? `${showingCourses ? "Courses" : "Books"} you finish will show up here.`
+                  : showingCourses
+                  ? "Add a course to take notes lesson by lesson."
                   : "Add your first book to get started."}
               </p>
             )}
@@ -739,6 +793,7 @@ export default function Library() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {filtered.map((book) => {
               const status = bookStatus(book);
+              const L = itemLabels(book);
               const noteCount = book.chapters.reduce((acc, c) => acc + c.notes.length, 0);
               return (
               <div
@@ -751,7 +806,10 @@ export default function Library() {
                     <h2 className="font-serif font-semibold text-ink-900 text-lg leading-snug truncate">
                       {book.title}
                     </h2>
-                    <p className="text-ink-500 text-sm mt-0.5 italic truncate">{book.author}</p>
+                    <p className="text-ink-500 text-sm mt-0.5 italic truncate">
+                      {isCourse(book) && <span className="not-italic mr-1" title="Course">🎓</span>}
+                      {book.author}
+                    </p>
                   </div>
                   <button
                     onClick={(e) => handleDeleteBook(book.id, e)}
@@ -782,17 +840,17 @@ export default function Library() {
 
                 {status === "wishlist" ? (
                   <div className="mt-3 pt-3 border-t border-parchment-200 flex items-center justify-between text-xs">
-                    <span className="text-ink-300 italic">Want to read</span>
+                    <span className="text-ink-300 italic">{isCourse(book) ? "Want to take" : "Want to read"}</span>
                     <button
                       onClick={(e) => moveBook(book, "reading", e)}
                       className="opacity-0 group-hover:opacity-100 text-amber-600 hover:text-amber-700 font-medium transition-all"
                     >
-                      Start reading →
+                      {L.start} →
                     </button>
                   </div>
                 ) : (
                   <div className="mt-3 pt-3 border-t border-parchment-200 flex items-center gap-3 text-xs text-ink-300">
-                    <span>{book.chapters.length} chapter{book.chapters.length !== 1 ? "s" : ""}</span>
+                    <span>{book.chapters.length} {book.chapters.length !== 1 ? L.sections : L.section}</span>
                     <span>·</span>
                     <span>{noteCount} note{noteCount !== 1 ? "s" : ""}</span>
                     {book.dateCompleted && (
@@ -952,8 +1010,29 @@ export default function Library() {
             className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6"
             onClick={(e) => e.stopPropagation()}
           >
-            <h2 className="font-serif text-xl font-semibold text-ink-900 mb-5">Add a Book</h2>
+            <h2 className="font-serif text-xl font-semibold text-ink-900 mb-5">{newKind === "course" ? "Add a Course" : "Add a Book"}</h2>
             <div className="space-y-4">
+              <div className="flex gap-1.5" role="radiogroup" aria-label="Type">
+                {([
+                  ["book", "📖 Book"],
+                  ["course", "🎓 Course"],
+                ] as const).map(([key, label]) => (
+                  <button
+                    type="button"
+                    key={key}
+                    role="radio"
+                    aria-checked={newKind === key}
+                    onClick={() => setNewKind(key)}
+                    className={`flex-1 text-xs font-medium py-2 rounded-lg border transition-colors ${
+                      newKind === key
+                        ? "bg-amber-600 text-white border-amber-600"
+                        : "bg-white text-ink-500 border-parchment-300 hover:border-amber-500"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <div>
                 <label className="block text-xs font-medium text-ink-500 uppercase tracking-wide mb-1.5">
                   Title
@@ -964,20 +1043,22 @@ export default function Library() {
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && addBook()}
-                  placeholder="e.g. Atomic Habits"
+                  placeholder={newKind === "course" ? "e.g. Intro to Statistics" : "e.g. Atomic Habits"}
                   className="w-full border border-parchment-300 rounded-lg px-3 py-2.5 text-sm text-ink-900 placeholder-ink-300 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-transparent"
                 />
               </div>
               <div>
                 <label className="block text-xs font-medium text-ink-500 uppercase tracking-wide mb-1.5">
-                  Author
+                  {newKind === "course" ? (
+                    <>Instructor <span className="normal-case text-ink-300 font-normal">(optional)</span></>
+                  ) : "Author"}
                 </label>
                 <input
                   type="text"
                   value={author}
                   onChange={(e) => setAuthor(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && addBook()}
-                  placeholder="e.g. James Clear"
+                  placeholder={newKind === "course" ? "e.g. Prof. Jane Smith, or the platform" : "e.g. James Clear"}
                   className="w-full border border-parchment-300 rounded-lg px-3 py-2.5 text-sm text-ink-900 placeholder-ink-300 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-transparent"
                 />
               </div>
@@ -987,7 +1068,7 @@ export default function Library() {
                 </label>
                 <div className="flex gap-1.5">
                   {([
-                    ["reading", "📖 Reading"],
+                    ["reading", newKind === "course" ? "🎓 Taking" : "📖 Reading"],
                     ["wishlist", "🔖 Wishlist"],
                     ["completed", "✓ Completed"],
                   ] as const).map(([key, label]) => (
@@ -1035,10 +1116,10 @@ export default function Library() {
               </button>
               <button
                 onClick={addBook}
-                disabled={!title.trim() || !author.trim()}
+                disabled={!canAdd}
                 className="flex-1 bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-medium py-2.5 rounded-lg transition-colors"
               >
-                Add Book
+                {newKind === "course" ? "Add Course" : "Add Book"}
               </button>
             </div>
           </div>

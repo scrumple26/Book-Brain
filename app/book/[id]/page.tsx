@@ -4,7 +4,7 @@ export const dynamic = "force-dynamic";
 
 import { useState, useEffect, useRef } from "react";
 import { useRouter, useParams } from "next/navigation";
-import { Book, Chapter, Note, QuizCard } from "@/lib/types";
+import { Book, Chapter, Note, QuizCard, isCourse, itemLabels } from "@/lib/types";
 import { generateId } from "@/lib/storage";
 import { highlight } from "@/lib/highlight";
 import { buildNumberMap } from "@/lib/noteNumbering";
@@ -48,7 +48,7 @@ function chapterToMarkdownLines(chapter: Chapter): string[] {
 function exportMarkdown(book: Book): void {
   const lines: string[] = [];
   lines.push(`# ${book.title}`);
-  lines.push(`*${book.author}*`);
+  if (book.author) lines.push(`*${book.author}*`);
   lines.push("");
   for (const chapter of book.chapters.filter((c) => !c.deleted)) {
     lines.push(...chapterToMarkdownLines(chapter));
@@ -368,7 +368,7 @@ export default function BookPage() {
       let text = typeof data?.text === "string" ? data.text.trim() : "";
       // Safety: spoken commands must never survive into note text
       text = text
-        .replace(/\b(?:new|next)\s+(?:bullet|chapter)\b[\s.,!?]*/gi, " ")
+        .replace(/\b(?:new|next)\s+(?:bullet|chapter|lesson|module)\b[\s.,!?]*/gi, " ")
         .replace(/ {2,}/g, " ")
         .trim();
       if (!text) return;
@@ -499,10 +499,10 @@ export default function BookPage() {
           if (dictationModeRef.current === "chapter") {
             rotateUtterance(null); // chapter names don't need Aqua
             // Parse optional leading number: "3 The Great War" or "Chapter 3 The Great War"
-            const numMatch = trimmed.match(/^(?:chapter\s+)?(\d+)\s+(.+)/i);
+            const numMatch = trimmed.match(/^(?:(?:chapter|lesson|module)\s+)?(\d+)\s+(.+)/i);
             const chapterNumber = numMatch ? numMatch[1] : "";
             const rawName = (numMatch ? numMatch[2] : trimmed)
-              .replace(/^chapter\s+/i, "")
+              .replace(/^(?:chapter|lesson|module)\s+/i, "")
               .trim();
             // Apply punctuation normalization then title-case every word
             const normalizedName = normalizeDictation(rawName);
@@ -518,7 +518,7 @@ export default function BookPage() {
           }
 
           // "new chapter" command — save any pending note then enter chapter-name mode
-          const chapterCmd = trimmed.match(/^(.*?)\s*\bnew\s+chapter[\s.,!?]*$/i);
+          const chapterCmd = trimmed.match(/^(.*?)\s*\bnew\s+(?:chapter|lesson|module)[\s.,!?]*$/i);
           if (chapterCmd) {
             rotateUtterance(null); // clip contains the command words — discard it
             const chunk = chapterCmd[1].trim();
@@ -731,7 +731,7 @@ export default function BookPage() {
     if (!current) return;
     const chapter = current.chapters.find((c) => c.id === chapterId);
     if (!chapter) return;
-    if (chapter.notes.length > 0 && !confirm("Delete this chapter? You can restore it later.")) return;
+    if (chapter.notes.length > 0 && !confirm(`Delete this ${itemLabels(current).section}? You can restore it later.`)) return;
     const updated = { ...current, chapters: current.chapters.map((c) => c.id === chapterId ? { ...c, deleted: true } : c) };
     persist(updated);
     if (activeChapterId === chapterId) {
@@ -890,7 +890,8 @@ export default function BookPage() {
     if (!title) return;
     // Author matches what the importers write when a document never names one,
     // so a cleared field looks the same as a never-known one.
-    persist({ ...current, title, author: authorDraft.trim() || "Unknown" });
+    // A course may simply have no instructor, so leave it blank there.
+    persist({ ...current, title, author: authorDraft.trim() || (isCourse(current) ? "" : "Unknown") });
     setEditingMeta(false);
   }
 
@@ -1151,6 +1152,8 @@ export default function BookPage() {
     );
   }
 
+  const L = itemLabels(book);
+
   return (
     <div className="min-h-screen bg-parchment-50 flex flex-col">
       {/* Header */}
@@ -1173,7 +1176,7 @@ export default function BookPage() {
                       if (e.key === "Escape") setEditingMeta(false);
                     }}
                     placeholder="Title"
-                    aria-label="Book title"
+                    aria-label={`${L.Noun} title`}
                     className="font-serif font-semibold text-ink-900 text-lg leading-tight border border-amber-500 rounded px-2 py-0.5 focus:outline-none bg-white"
                   />
                   <input
@@ -1183,8 +1186,8 @@ export default function BookPage() {
                       if (e.key === "Enter") { e.preventDefault(); saveBookMeta(); }
                       if (e.key === "Escape") setEditingMeta(false);
                     }}
-                    placeholder="Author"
-                    aria-label="Book author"
+                    placeholder={L.creator}
+                    aria-label={`${L.Noun} ${L.creator.toLowerCase()}`}
                     className="text-ink-700 text-xs italic border border-parchment-300 rounded px-2 py-0.5 focus:outline-none focus:ring-1 focus:ring-amber-500 bg-white"
                   />
                 </div>
@@ -1201,12 +1204,15 @@ export default function BookPage() {
             ) : (
               <button
                 onClick={openMetaEditor}
-                title="Edit title and author"
+                title={`Edit title and ${L.creator.toLowerCase()}`}
                 className="group min-w-0 text-left flex items-center gap-1.5"
               >
                 <div className="min-w-0">
                   <h1 className="font-serif font-semibold text-ink-900 text-lg leading-tight truncate">{book.title}</h1>
-                  <p className="text-ink-300 text-xs italic truncate">{book.author}</p>
+                  <p className="text-ink-300 text-xs italic truncate">
+                    {isCourse(book) && <span className="not-italic mr-1">🎓 Course{book.author ? " ·" : ""}</span>}
+                    {book.author}
+                  </p>
                 </div>
                 <span className="opacity-0 group-hover:opacity-100 text-ink-300 text-xs flex-shrink-0 transition-opacity">✎</span>
               </button>
@@ -1248,7 +1254,7 @@ export default function BookPage() {
             <button
               onClick={openQuiz}
               className="flex items-center gap-1.5 border border-parchment-300 text-ink-500 hover:border-amber-500 hover:text-amber-600 text-xs font-medium px-3 py-2 rounded-lg transition-colors"
-              title="Quiz yourself on this book"
+              title={`Quiz yourself on this ${L.noun}`}
             >
               🎓 Quiz
               {dueCount > 0 && (
@@ -1275,7 +1281,7 @@ export default function BookPage() {
                     className="flex items-start gap-3 w-full text-left bg-parchment-50 hover:bg-amber-100 border border-parchment-200 rounded-lg px-4 py-3 transition-colors"
                   >
                     <span className="text-xs bg-parchment-200 text-ink-500 px-2 py-0.5 rounded font-medium flex-shrink-0 mt-0.5">
-                      {r.matchType === "chapter" ? "Chapter" : "Note"}
+                      {r.matchType === "chapter" ? L.Section : "Note"}
                     </span>
                     <div className="min-w-0">
                       <p className="text-xs text-ink-300 mb-0.5">{highlight(r.chapterName, search)}</p>
@@ -1296,10 +1302,10 @@ export default function BookPage() {
             <button
               onClick={() => setSidebarOpen(true)}
               className="w-full h-full flex items-center justify-center hover:bg-parchment-200 transition-colors py-4"
-              title="Show chapters"
+              title={`Show ${L.sections}`}
             >
               <span className="[writing-mode:vertical-rl] rotate-180 text-xs font-medium text-ink-500 uppercase tracking-wider whitespace-nowrap">
-                Chapters · {book.chapters.filter((c) => !c.deleted).length}
+                {L.Sections} · {book.chapters.filter((c) => !c.deleted).length}
               </span>
             </button>
           </aside>
@@ -1307,10 +1313,10 @@ export default function BookPage() {
         <aside className="w-64 flex-shrink-0 border-r border-parchment-300 bg-parchment-100 flex flex-col">
           <div className="p-4 border-b border-parchment-300">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-ink-300 uppercase tracking-wide">Chapters</span>
+              <span className="text-xs font-medium text-ink-300 uppercase tracking-wide">{L.Sections}</span>
               <div className="flex items-center gap-2">
-                <button onClick={() => setAddingChapter(true)} className="text-amber-600 hover:text-amber-500 text-xl leading-none" title="Add chapter">+</button>
-                <button onClick={() => setSidebarOpen(false)} className="text-ink-300 hover:text-ink-700 text-base leading-none" title="Hide chapters">«</button>
+                <button onClick={() => setAddingChapter(true)} className="text-amber-600 hover:text-amber-500 text-xl leading-none" title={`Add ${L.section}`}>+</button>
+                <button onClick={() => setSidebarOpen(false)} className="text-ink-300 hover:text-ink-700 text-base leading-none" title={`Hide ${L.sections}`}>«</button>
               </div>
             </div>
           </div>
@@ -1325,7 +1331,7 @@ export default function BookPage() {
                 />
                 <input autoFocus type="text" value={chapterInput} onChange={(e) => setChapterInput(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter") addChapter(); if (e.key === "Escape") setAddingChapter(false); }}
-                  placeholder="Chapter name..."
+                  placeholder={`${L.Section} name...`}
                   className="flex-1 border border-parchment-300 rounded-lg px-3 py-2 text-sm text-ink-900 placeholder-ink-300 focus:outline-none focus:ring-2 focus:ring-amber-500 bg-white"
                 />
               </div>
@@ -1338,7 +1344,7 @@ export default function BookPage() {
 
           <nav className="flex-1 overflow-y-auto py-2">
             {book.chapters.filter((c) => !c.deleted).length === 0 && !addingChapter && (
-              <p className="text-ink-300 text-xs italic px-4 py-3">No chapters yet.</p>
+              <p className="text-ink-300 text-xs italic px-4 py-3">No {L.sections} yet.</p>
             )}
             {book.chapters.filter((c) => !c.deleted).map((chapter) => (
               <div key={chapter.id} className="group relative">
@@ -1380,7 +1386,7 @@ export default function BookPage() {
                   <div className="absolute right-1 top-1/2 -translate-y-1/2 hidden group-hover:flex gap-0.5">
                     <button onClick={() => exportChapterMarkdown(chapter, book.title)}
                       className={`p-1 rounded text-xs ${activeChapterId === chapter.id ? "text-amber-100 hover:text-white hover:bg-amber-500" : "text-ink-300 hover:text-ink-700 hover:bg-parchment-300"}`}
-                      title="Export chapter as Markdown">↓</button>
+                      title={`Export ${L.section} as Markdown`}>↓</button>
                     <button onClick={() => { setEditingChapterId(chapter.id); setEditingChapterName(chapter.name); setEditingChapterNumber(chapter.number ?? ""); }}
                       className={`p-1 rounded text-xs ${activeChapterId === chapter.id ? "text-amber-100 hover:text-white hover:bg-amber-500" : "text-ink-300 hover:text-ink-700 hover:bg-parchment-300"}`}>✎</button>
                     <button onClick={() => deleteChapter(chapter.id)}
@@ -1396,7 +1402,7 @@ export default function BookPage() {
                   onClick={() => setShowDeleted((v) => !v)}
                   className="w-full text-left px-4 py-1.5 text-xs font-medium text-ink-300 hover:text-ink-500 uppercase tracking-wide flex items-center gap-1"
                 >
-                  <span>{showDeleted ? "▾" : "▸"}</span> Deleted chapters ({book.chapters.filter((c) => c.deleted).length})
+                  <span>{showDeleted ? "▾" : "▸"}</span> Deleted {L.sections} ({book.chapters.filter((c) => c.deleted).length})
                 </button>
                 {showDeleted && book.chapters.filter((c) => c.deleted).map((chapter) => (
                   <div key={chapter.id} className="flex items-center justify-between px-4 py-1.5 gap-2">
@@ -1428,7 +1434,7 @@ export default function BookPage() {
                     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveTakeaway(); }
                     if (e.key === "Escape") setEditingTakeaway(false);
                   }}
-                  placeholder="Distill this book to one takeaway…"
+                  placeholder={`Distill this ${L.noun} to one takeaway…`}
                   className="flex-1 border border-amber-500 rounded-lg px-3 py-2 text-sm text-ink-900 focus:outline-none bg-white resize-y leading-snug"
                 />
                 <button onClick={saveTakeaway} className="bg-amber-600 hover:bg-amber-500 text-white text-xs font-medium px-3 py-2 rounded-lg transition-colors flex-shrink-0">Save</button>
@@ -1477,7 +1483,7 @@ export default function BookPage() {
                     }}
                     onBlur={() => { addBookTag(bookTagDraft); setBookTagDraft(""); setEditingBookTags(false); }}
                     placeholder="tag…"
-                    aria-label="Add a tag to this book"
+                    aria-label={`Add a tag to this ${L.noun}`}
                     className="text-[11px] border border-amber-300 rounded-full px-2 py-0.5 w-24 focus:outline-none focus:ring-1 focus:ring-amber-500"
                   />
                   {bookTagSuggestions().map((s) => (
@@ -1503,7 +1509,7 @@ export default function BookPage() {
               <div>
                 <p className="text-4xl mb-3">📝</p>
                 <p className="font-serif italic text-ink-500 text-lg">
-                  {book.chapters.length === 0 ? "Add your first chapter to start taking notes." : "Select a chapter to view its notes."}
+                  {book.chapters.length === 0 ? `Add your first ${L.section} to start taking notes.` : `Select a ${L.section} to view its notes.`}
                 </p>
               </div>
             </div>
@@ -1665,7 +1671,7 @@ export default function BookPage() {
                               value=""
                               onChange={(e) => { if (e.target.value) moveNoteToChapter(activeChapter.id, note.id, e.target.value); }}
                               className="text-ink-300 text-xs bg-transparent border-none cursor-pointer rounded hover:bg-parchment-200 py-0.5 max-w-[3rem]"
-                              title="Move to chapter"
+                              title={`Move to ${L.section}`}
                             >
                               <option value="" disabled>↗</option>
                               {book.chapters.filter((c) => !c.deleted && c.id !== activeChapter.id).map((c) => (
@@ -1763,7 +1769,7 @@ export default function BookPage() {
                         if (e.key === "Tab") { e.preventDefault(); setNoteIndent((i) => e.shiftKey ? Math.max(0, i - 1) : Math.min(2, i + 1)); }
                         if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); addNote(); }
                       }}
-                      placeholder={awaitingChapterName ? "Say chapter name, e.g. \"1 Introduction\"…" : `Add a ${noteType === "numbered" ? "numbered" : "bullet"} note… (Tab to indent)`}
+                      placeholder={awaitingChapterName ? `Say ${L.section} name, e.g. "1 Introduction"…` : `Add a ${noteType === "numbered" ? "numbered" : "bullet"} note… (Tab to indent)`}
                       className="w-full bg-white border border-parchment-300 rounded-lg pl-8 pr-4 py-2.5 text-sm text-ink-900 placeholder-ink-300 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:border-transparent resize-none overflow-hidden leading-snug"
                     />
                   </div>
@@ -1823,7 +1829,7 @@ export default function BookPage() {
                 )}
                 <p className="text-xs text-ink-300 mt-1.5 ml-20">
                   Tab = indent · Shift+Tab = outdent · Enter = add
-                  {speechSupported && ` · 🎤 = dictate · ${awaitingChapterName ? "now say chapter name…" : "\"new/next bullet\" · \"new chapter\" · \"indent\" / \"outdent\""}`}
+                  {speechSupported && ` · 🎤 = dictate · ${awaitingChapterName ? `now say ${L.section} name…` : `"new/next bullet" · "new ${L.section}" · "indent" / "outdent"`}`}
                 </p>
               </div>
             </div>
